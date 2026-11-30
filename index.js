@@ -93,7 +93,7 @@ function fastifyWebsocket (fastify, opts, next) {
         ...upgradeContext.headers,
         connection: 'upgrade',
         upgrade: 'websocket',
-        'sec-websocket-version': 13,
+        'sec-websocket-version': '13',
         'sec-websocket-key': randomBytes(16).toString('base64')
       },
       httpVersion: '1.1',
