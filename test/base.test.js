@@ -801,3 +801,25 @@ test('Should properly close websocket server and drain clients before close comp
   await clientClosed
   t.assert.strictEqual(ws.readyState, WebSocket.CLOSED)
 })
+
+test('Should not throw if websocket server was already closed before fastify.close()', async (t) => {
+  const fastify = Fastify()
+  await fastify.register(fastifyWebsocket)
+  await fastify.ready()
+  fastify.websocketServer.close()
+  await fastify.close()
+})
+
+test('Should not time out when a client is slow to close or never replies to close frame', async (t) => {
+  const fastify = Fastify({ pluginTimeout: 500 })
+  await fastify.register(fastifyWebsocket, { closeTimeout: 100 })
+
+  fastify.get('/', { websocket: true }, () => {})
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port)
+  await once(ws, 'open')
+
+  ws._socket.pause()
+  await fastify.close()
+})
