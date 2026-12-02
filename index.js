@@ -244,15 +244,38 @@ function fastifyWebsocket (fastify, opts, next) {
 
   function defaultPreClose (done) {
     const server = this.websocketServer
+    let isDone = false
+    let timer = null
+
+    const finish = () => {
+      if (!isDone) {
+        isDone = true
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
+        done()
+      }
+    }
+
+    const timeout = opts.closeTimeout ?? Math.floor(this.initialConfig.pluginTimeout / 2)
+
+    timer = setTimeout(() => {
+      if (server.clients) {
+        for (const client of server.clients) {
+          client.terminate()
+        }
+      }
+      finish()
+    }, timeout)
+
     if (server.clients) {
       for (const client of server.clients) {
         client.close()
       }
     }
 
-    server.close(done)
-
-    done()
+    server.close(() => finish())
   }
 
   function noHandle (socket, rawRequest) {

@@ -105,6 +105,7 @@ declare namespace fastifyWebsocket {
     errorHandler?: (this: FastifyInstance, error: Error, socket: WebSocket.WebSocket, request: FastifyRequest, reply: FastifyReply) => void;
     options?: WebSocketServerOptions;
     preClose?: preCloseHookHandler | preCloseAsyncHookHandler;
+    closeTimeout?: number;
   }
 
   export interface RouteOptions<
