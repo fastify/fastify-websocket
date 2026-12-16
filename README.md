@@ -290,14 +290,6 @@ fastify.get('/', { websocket: true }, (socket, req) => {
 await fastify.listen({ port: 3000 })
 ```
 
-### Upgrade requests for other protocols
-
-Some clients offer another protocol on plain `http://` requests, for example `Upgrade: h2c` from `curl --http2` or the JDK `HttpClient`, sometimes on requests with a body. A server may ignore such an offer and answer over HTTP/1.1 ([RFC 9110, Section 7.8](https://www.rfc-editor.org/rfc/rfc9110.html#section-7.8)).
-
-On Node.js versions with the server option [`shouldUpgradeCallback`](https://nodejs.org/api/http.html#httpcreateserveroptions-requestlistener) (`>= 22.21.0` and `>= 24.9.0`), `@fastify/websocket` declines every upgrade that is not `Upgrade: websocket`, unless another `'upgrade'` listener is registered on the server. The request is then routed as a normal HTTP request, body included. A `shouldUpgradeCallback` passed through the Fastify `http` option still decides on websocket upgrades.
-
-On older Node.js versions, and on the extra servers Fastify creates when it listens on more than one address (such as `localhost`), Node.js has already detached such a request from its HTTP parser when the plugin sees it, so the plugin answers `400 Bad Request` with `Connection: close`.
-
 ### Testing
 
 Testing the ws handler can be quite tricky, luckily `fastify-websocket` decorates fastify instance with `injectWS`,
