@@ -109,10 +109,46 @@ function fastifyWebsocket (fastify, opts, next) {
 
   fastify.decorate('injectWS', injectWS)
 
+  // A server MAY ignore an Upgrade header it does not support and keep serving
+  // the request over HTTP/1.1 (RFC 9110, Section 7.8). Clients such as curl
+  // --http2 and the JDK HttpClient offer `Upgrade: h2c` on plain http requests,
+  // bodies included. By default Node.js hands every request carrying an Upgrade
+  // header to the 'upgrade' listeners as soon as one is registered, and the
+  // request body never reaches the route.
+  // Node.js >= 22.21.0 and >= 24.9.0 let the server decline an upgrade with
+  // `shouldUpgradeCallback`: a declined request is served as a normal request.
+  // Decline the upgrades this plugin cannot perform, unless another 'upgrade'
+  // listener is there to handle them.
+  const previousShouldUpgradeCallback = websocketListenServer.shouldUpgradeCallback
+  if (typeof previousShouldUpgradeCallback === 'function') {
+    websocketListenServer.shouldUpgradeCallback = function shouldUpgradeCallback (rawRequest) {
+      if (!isWebSocketUpgrade(rawRequest) && !hasOtherUpgradeListener()) {
+        return false
+      }
+      return previousShouldUpgradeCallback.call(this, rawRequest)
+    }
+  }
+
+  function hasOtherUpgradeListener () {
+    return websocketListenServer.listeners('upgrade').some(listener => listener !== onUpgrade)
+  }
+
   function onUpgrade (rawRequest, socket, head) {
     // Node removes its socket error listener before emitting 'upgrade'. Keep
     // the socket guarded while Fastify runs hooks and routes the request.
     socket.on('error', onUpgradeSocketError)
+
+    if (!isWebSocketUpgrade(rawRequest)) {
+      // This plugin can't perform this upgrade. Node.js has already detached
+      // the request from its HTTP parser (older Node.js versions, or a server
+      // that accepts every upgrade), so it can't be served as a normal request
+      // here either. Answer clearly instead of routing it to a websocket
+      // handshake, where the request body would be lost.
+      if (!hasOtherUpgradeListener()) {
+        rejectUpgrade(socket)
+      }
+      return
+    }
 
     // Save a reference to the socket and then dispatch the request through the normal fastify router so that it will invoke hooks and then eventually a route handler that might upgrade the socket.
     rawRequest[kWs] = socket
@@ -238,6 +274,9 @@ function fastifyWebsocket (fastify, opts, next) {
   // can't be reached from outside the plugin.
   fastify.addHook('preClose', function removeUpgradeListener (done) {
     websocketListenServer.removeListener('upgrade', onUpgrade)
+    if (typeof previousShouldUpgradeCallback === 'function') {
+      websocketListenServer.shouldUpgradeCallback = previousShouldUpgradeCallback
+    }
     done()
   })
   fastify.addHook('preClose', preClose)
@@ -266,6 +305,25 @@ function fastifyWebsocket (fastify, opts, next) {
   }
 
   next()
+}
+
+// The same check `ws` makes before a handshake.
+function isWebSocketUpgrade (rawRequest) {
+  const upgrade = rawRequest.headers.upgrade
+  return upgrade !== undefined && upgrade.toLowerCase() === 'websocket'
+}
+
+const unsupportedUpgradeBody = 'Unsupported Upgrade protocol'
+
+function rejectUpgrade (socket) {
+  socket.end(
+    'HTTP/1.1 400 Bad Request\r\n' +
+    'Connection: close\r\n' +
+    'Content-Type: text/plain; charset=utf-8\r\n' +
+    `Content-Length: ${Buffer.byteLength(unsupportedUpgradeBody)}\r\n` +
+    '\r\n' +
+    unsupportedUpgradeBody
+  )
 }
 
 module.exports = fp(fastifyWebsocket, {
