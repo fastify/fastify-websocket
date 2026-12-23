@@ -172,3 +172,28 @@ test('inject hooks', async (t) => {
   t.assert.deepStrictEqual(await promise, message)
   ws.terminate()
 })
+
+test('receives a message the server sends immediately on connection', async (t) => {
+  const fastify = buildFastify(t)
+  const message = 'hello from server'
+
+  fastify.register(
+    async function (instance) {
+      instance.get('/ws', { websocket: true }, function (socket) {
+        socket.send(message)
+      })
+    })
+
+  await fastify.ready()
+  const ws = await fastify.injectWS('/ws')
+  const received = new Promise((resolve) => {
+    ws.once('message', chunk => { resolve(chunk.toString()) })
+  })
+  let timer
+  const timedOut = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('timed out'), 1000)
+  })
+  t.assert.deepStrictEqual(await Promise.race([received, timedOut]), message)
+  clearTimeout(timer)
+  ws.terminate()
+})
