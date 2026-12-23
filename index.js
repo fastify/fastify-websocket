@@ -76,7 +76,13 @@ function fastifyWebsocket (fastify, opts, next) {
     const onData = (chunk) => {
       if (chunk.toString().includes('HTTP/1.1 101 Switching Protocols')) {
         ws._isServer = false
-        ws.setSocket(clientStream, head, { maxPayload: 0 })
+        // Hand back any frame bytes that arrived in the same chunk as the
+        // 101 response instead of dropping them, and hold the stream until
+        // the microtask after 'open' so a listener attached right after
+        // `await injectWS()` is registered before the first frame emits.
+        ws.setSocket(clientStream, chunk.subarray(chunk.indexOf('\r\n\r\n') + 4), { maxPayload: 0 })
+        clientStream.pause()
+        queueMicrotask(() => clientStream.resume())
       } else {
         clientStream.removeListener('data', onData)
         const statusCode = Number(statusCodeReg.exec(chunk.toString())[1])
