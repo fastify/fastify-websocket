@@ -269,7 +269,7 @@ function fastifyWebsocket (fastify, opts, next) {
 }
 
 module.exports = fp(fastifyWebsocket, {
-  fastify: '5.x',
+  fastify: '6.x',
   name: '@fastify/websocket'
 })
 module.exports.default = fastifyWebsocket
