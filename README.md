@@ -226,10 +226,12 @@ fastify.register(require('@fastify/websocket'), {
   }
 })
 
-fastify.get('/', { websocket: true }, (socket /* WebSocket */, req /* FastifyRequest */) => {
-  socket.on('message', message => {
-    // message.toString() === 'hi from client'
-    socket.send('hi from server')
+fastify.register(async function (fastify) {
+  fastify.get('/', { websocket: true }, (socket /* WebSocket */, req /* FastifyRequest */) => {
+    socket.on('message', message => {
+      // message.toString() === 'hi from client'
+      socket.send('hi from server')
+    })
   })
 })
 
