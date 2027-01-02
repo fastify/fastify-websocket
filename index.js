@@ -1,6 +1,6 @@
 'use strict'
 
-const { ServerResponse } = require('node:http')
+const { ServerResponse, validateHeaderName, validateHeaderValue } = require('node:http')
 const { PassThrough } = require('node:stream')
 const { randomBytes } = require('node:crypto')
 const fp = require('fastify-plugin')
@@ -9,7 +9,23 @@ const Duplexify = require('duplexify')
 
 const kWs = Symbol('ws-socket')
 const kWsHead = Symbol('ws-head')
+const kWsHeaders = Symbol('ws-headers')
 const statusCodeReg = /HTTP\/1.1 (\d+)/u
+
+function getUpgradeHeaders (reply) {
+  const entries = Object.entries(reply.getHeaders())
+  if (entries.length === 0) {
+    return null
+  }
+
+  for (let i = 0; i < entries.length; i++) {
+    const [key, value] = entries[i]
+    validateHeaderName(key)
+    validateHeaderValue(key, value)
+  }
+
+  return entries
+}
 
 function fastifyWebsocket (fastify, opts, next) {
   fastify.decorateRequest('ws', null)
@@ -49,6 +65,34 @@ function fastifyWebsocket (fastify, opts, next) {
   delete wssOptions.server
 
   const wss = new WebSocket.Server(wssOptions)
+  wss.on('headers', (headers, rawRequest) => {
+    const upgradeHeaders = rawRequest[kWsHeaders]
+    if (!upgradeHeaders) {
+      return
+    }
+    delete rawRequest[kWsHeaders]
+
+    const existingHeaders = new Set()
+    for (let i = 1; i < headers.length; i++) {
+      const colonIdx = headers[i].indexOf(':')
+      existingHeaders.add(headers[i].slice(0, colonIdx).toLowerCase())
+    }
+
+    for (let i = 0; i < upgradeHeaders.length; i++) {
+      const [key, value] = upgradeHeaders[i]
+      if (existingHeaders.has(key.toLowerCase())) {
+        continue
+      }
+
+      if (Array.isArray(value)) {
+        for (let j = 0; j < value.length; j++) {
+          headers.push(`${key}: ${value[j]}`)
+        }
+      } else {
+        headers.push(`${key}: ${value}`)
+      }
+    }
+  })
   fastify.decorate('websocketServer', wss)
 
   // TODO: place upgrade context as options
@@ -203,6 +247,10 @@ function fastifyWebsocket (fastify, opts, next) {
     routeOptions.handler = function (request, reply) {
       // within the route handler, we check if there has been a connection upgrade by looking at request.raw[kWs]. we need to dispatch the normal HTTP handler if not, and hijack to dispatch the websocket handler if so
       if (request.raw[kWs]) {
+        const upgradeHeaders = getUpgradeHeaders(reply)
+        if (upgradeHeaders) {
+          request.raw[kWsHeaders] = upgradeHeaders
+        }
         reply.hijack()
         handleUpgrade(request.raw, socket => {
           // Errors emitted on the established socket (e.g. an unclean client

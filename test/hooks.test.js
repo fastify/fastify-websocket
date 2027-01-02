@@ -1,6 +1,7 @@
 'use strict'
 
 const { test } = require('node:test')
+const { once } = require('node:events')
 const net = require('node:net')
 const Fastify = require('fastify')
 const fastifyWebsocket = require('..')
@@ -411,4 +412,202 @@ test('Should not hijack reply for an WS request to a WS route that gets sent a n
       end()
     })
   })
+})
+
+test('Should forward reply headers set in hooks to the HTTP upgrade response', async (t) => {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(fastifyWebsocket)
+
+  fastify.register(async function (fastify) {
+    fastify.addHook('onRequest', async (_request, reply) => {
+      reply.header('x-on-request', 'from-on-request')
+      reply.header('x-removed', 'should-not-appear')
+    })
+
+    fastify.addHook('preValidation', async (_request, reply) => {
+      reply.headers({
+        'x-pre-validation': 'from-pre-validation',
+        'x-numeric': 42
+      })
+      reply.removeHeader('x-removed')
+    })
+
+    fastify.addHook('preHandler', async (_request, reply) => {
+      reply.raw.setHeader('x-raw-header', 'from-raw')
+    })
+
+    fastify.get('/echo', { websocket: true }, (socket) => {
+      t.after(() => socket.terminate())
+    })
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port + '/echo')
+  t.after(() => ws.terminate())
+
+  const [[response]] = await Promise.all([once(ws, 'upgrade'), once(ws, 'open')])
+  t.assert.strictEqual(response.headers['x-on-request'], 'from-on-request')
+  t.assert.strictEqual(response.headers['x-pre-validation'], 'from-pre-validation')
+  t.assert.strictEqual(response.headers['x-numeric'], '42')
+  t.assert.strictEqual(response.headers['x-raw-header'], 'from-raw')
+  t.assert.strictEqual(response.headers['x-removed'], undefined)
+})
+
+test('Should forward multi-value array reply headers (such as set-cookie) to the upgrade response', async (t) => {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(fastifyWebsocket)
+
+  fastify.register(async function (fastify) {
+    fastify.addHook('preHandler', async (_request, reply) => {
+      reply.header('set-cookie', 'a=1; Path=/')
+      reply.header('set-cookie', 'b=2; HttpOnly')
+    })
+
+    fastify.get('/echo', { websocket: true }, (socket) => {
+      t.after(() => socket.terminate())
+    })
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port + '/echo')
+  t.after(() => ws.terminate())
+
+  const [[response]] = await Promise.all([once(ws, 'upgrade'), once(ws, 'open')])
+  t.assert.deepStrictEqual(response.headers['set-cookie'], [
+    'a=1; Path=/',
+    'b=2; HttpOnly'
+  ])
+})
+
+test('Should not overwrite or duplicate WebSocket handshake headers managed by ws', async (t) => {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(fastifyWebsocket)
+
+  fastify.register(async function (fastify) {
+    fastify.addHook('preHandler', async (_request, reply) => {
+      reply.header('connection', 'close')
+      reply.header('upgrade', 'h2c')
+      reply.header('sec-websocket-accept', 'invalid')
+      reply.header('x-custom', 'preserved')
+    })
+
+    fastify.get('/echo', { websocket: true }, (socket) => {
+      t.after(() => socket.terminate())
+    })
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port + '/echo')
+  t.after(() => ws.terminate())
+
+  const [[response]] = await Promise.all([once(ws, 'upgrade'), once(ws, 'open')])
+  t.assert.strictEqual(response.headers.upgrade, 'websocket')
+  t.assert.strictEqual(response.headers.connection, 'Upgrade')
+  t.assert.notStrictEqual(response.headers['sec-websocket-accept'], 'invalid')
+  t.assert.strictEqual(response.headers['x-custom'], 'preserved')
+})
+
+test('Should forward reply headers before user websocketServer headers listeners run', async (t) => {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(fastifyWebsocket)
+
+  let seenHeaders
+  fastify.websocketServer.on('headers', (headers) => {
+    seenHeaders = headers.slice()
+    headers.push('x-from-wss: wss-value')
+  })
+
+  fastify.register(async function (fastify) {
+    fastify.addHook('preHandler', async (_request, reply) => {
+      reply.header('x-from-hook', 'hook-value')
+    })
+
+    fastify.get('/echo', { websocket: true }, (socket) => {
+      t.after(() => socket.terminate())
+    })
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port + '/echo')
+  t.after(() => ws.terminate())
+
+  const [[response]] = await Promise.all([once(ws, 'upgrade'), once(ws, 'open')])
+  t.assert.ok(seenHeaders.includes('x-from-hook: hook-value'))
+  t.assert.strictEqual(response.headers['x-from-hook'], 'hook-value')
+  t.assert.strictEqual(response.headers['x-from-wss'], 'wss-value')
+})
+
+test('Should forward reply headers on routes using wsHandler', async (t) => {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(fastifyWebsocket)
+
+  fastify.register(async function (fastify) {
+    fastify.addHook('preHandler', async (_request, reply) => {
+      reply.header('x-dual-route', 'yes')
+    })
+
+    fastify.route({
+      method: 'GET',
+      url: '/dual',
+      handler: async () => ({ ok: true }),
+      wsHandler: (socket) => {
+        t.after(() => socket.terminate())
+      }
+    })
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port + '/dual')
+  t.after(() => ws.terminate())
+
+  const [[response]] = await Promise.all([once(ws, 'upgrade'), once(ws, 'open')])
+  t.assert.strictEqual(response.headers['x-dual-route'], 'yes')
+})
+
+test('Should reject invalid reply header values before upgrading the socket', async (t) => {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(fastifyWebsocket)
+
+  let caughtError
+  fastify.register(async function (fastify) {
+    fastify.setErrorHandler((err, _request, reply) => {
+      caughtError = err
+      reply.removeHeader('x-bad')
+      reply.code(500).send('invalid header')
+    })
+
+    fastify.addHook('preHandler', async (_request, reply) => {
+      reply.header('x-bad', 'val\r\nX-Injected: injected')
+    })
+
+    fastify.get('/echo', { websocket: true }, () => {
+      t.assert.fail('websocket handler should not run on invalid header')
+    })
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const ws = new WebSocket('ws://localhost:' + fastify.server.address().port + '/echo')
+
+  const [, response] = await once(ws, 'unexpected-response')
+  t.assert.strictEqual(response.statusCode, 500)
+  t.assert.strictEqual(response.headers['x-injected'], undefined)
+  t.assert.strictEqual(caughtError.code, 'ERR_INVALID_CHAR')
 })
